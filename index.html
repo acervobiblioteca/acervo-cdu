@@ -171,7 +171,7 @@
         <!-- Campo de Busca -->
         <div class="md:col-span-8 relative">
           <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-          <input type="text" id="campoBusca" oninput="aplicarFiltros()" placeholder="Buscar por título, autor, notação CDU (ex: 821.111-31 O79r) ou assunto..." class="w-full pl-10 pr-9 py-2.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-purple-700 focus:border-transparent">
+          <input type="text" id="campoBusca" oninput="aplicarFiltros()" placeholder="Buscar por título, autor, notação CDU (ex: 821.111-31 O79r), tombo ou assunto..." class="w-full pl-10 pr-9 py-2.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-purple-700 focus:border-transparent">
           <button type="button" id="btnLimparBusca" onclick="limparCampoBusca()" title="Limpar busca" class="hidden absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 font-bold text-xs">
             ✕
           </button>
@@ -253,9 +253,15 @@
             <div id="detalheAssuntoTags" class="flex flex-wrap gap-1.5"></div>
           </div>
 
-          <div class="pt-1 border-t border-slate-200/60">
-            <span class="font-bold text-slate-700">Data de Registro: </span>
-            <span id="detalheData" class="text-slate-500"></span>
+          <div class="pt-1 border-t border-slate-200/60 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span class="font-bold text-slate-700">Data de Registro: </span>
+              <span id="detalheData" class="text-slate-500"></span>
+            </div>
+            <div id="wrapDetalheTombo" class="hidden">
+              <span class="font-bold text-slate-700">Tombo: </span>
+              <span id="detalheTombo" class="font-mono font-semibold text-slate-700"></span>
+            </div>
           </div>
         </div>
 
@@ -289,9 +295,8 @@
   </div>
 
   <script>
-    // Substitua pelo ID da sua planilha Google do Acervo CDU:
-    const SPREADSHEET_ID = 'COLE_AQUI_O_ID_DA_PLANILHA_CDU';
-    const GVIZ_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:json`;
+    const SPREADSHEET_ID = '1yrMk08BG04u7N_EFclhWrU8jZOfutpudNnfNXTJyCfc';
+    const GVIZ_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?gid=0&tqx=out:json`;
 
     const CDU_CLASSE_MAP = {
       '0': { titulo: '0 • Generalidades', label: 'Generalidades, Informática e Documentação', bg: '#475569', badgeBg: '#f1f5f9', badgeText: '#334155', border: '#cbd5e1' },
@@ -320,8 +325,8 @@
     let classeFiltroAtiva = 'TODAS';
 
     // Dicionários indexados da planilha para "Você quis dizer..."
-    let vocabularioPalavras = new Map(); // palavra_norm -> frequencia
-    let vocabularioFrases = [];          // [{ original, norm, freq }]
+    let vocabularioPalavras = new Map();
+    let vocabularioFrases = [];
 
     function escaparHtml(str) {
       return String(str || '').replace(/[<>&"']/g, function (c) {
@@ -329,13 +334,8 @@
       });
     }
 
-    function extrairClassePrincipalCdu(notacao, classeExplicita) {
-      const exp = String(classeExplicita || '').trim();
-      const matchExp = exp.match(/[0-9]/);
-      if (matchExp) return matchExp[0];
-
+    function extrairClassePrincipalCdu(notacao) {
       const not = String(notacao || '').trim();
-      // Remove auxiliares comuns no início (ex: (81), "19", =111) antes de capturar o dígito principal
       const semAuxiliarInicial = not.replace(/^(\([^)]*\)|"[^"]*"|=[^\s]+|\+|\/)+/, '').trim();
       const matchPrincipal = semAuxiliarInicial.match(/[0-9]/) || not.match(/[0-9]/);
       return matchPrincipal ? matchPrincipal[0] : '0';
@@ -407,7 +407,6 @@
           vocabularioPalavras.set(p, (vocabularioPalavras.get(p) || 0) + 1);
         });
 
-        // Indexa também os descritores de assunto completos
         if (item.assunto) {
           item.assunto.split(/[,;]+/).forEach(desc => {
             const limpo = desc.trim();
@@ -464,7 +463,6 @@
       const queryNorm = normalizarBusca(queryRaw);
       if (!queryNorm || queryNorm.length < 4) return null;
 
-      // 1. Correção palavra por palavra baseada no vocabulário da planilha
       const tokens = queryNorm.split(/\s+/);
       let houveTroca = false;
 
@@ -500,7 +498,6 @@
         }
       }
 
-      // 2. Fallback: comparação direta com descritores de assunto da planilha
       if (queryNorm.length <= 45) {
         const maxDistFrase = Math.max(2, Math.floor(queryNorm.length * 0.25));
         let melhorFrase = null;
@@ -535,21 +532,38 @@
       const iconSync = document.getElementById('iconSync');
       const statusEl = document.getElementById('statusCarregamento');
       iconSync.classList.add('animate-spin');
+      statusEl.innerHTML = `
+        <div class="w-9 h-9 border-4 border-purple-700 border-t-transparent rounded-full animate-spin mx-auto"></div>
+        <p class="text-xs font-bold text-slate-700">Sincronizando catálogo com a planilha CDU...</p>
+      `;
       statusEl.classList.remove('hidden');
 
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+
       try {
-        if (!SPREADSHEET_ID || SPREADSHEET_ID === 'COLE_AQUI_O_ID_DA_PLANILHA_CDU') {
-          throw new Error('Configure a constante SPREADSHEET_ID no código com o ID da planilha Google do Acervo CDU.');
+        const resp = await fetch(`${GVIZ_URL}&_t=${Date.now()}`, { signal: controller.signal });
+        clearTimeout(timeoutId);
+
+        if (!resp.ok) {
+          throw new Error(`Erro HTTP ${resp.status} ao acessar a planilha.`);
         }
 
-        const resp = await fetch(`${GVIZ_URL}&_t=${Date.now()}`);
         const texto = await resp.text();
         const matchJson = texto.match(/google\.visualization\.Query\.setResponse\(([\s\S]*)\);?/);
-        if (!matchJson) throw new Error('Resposta inválida da planilha Google.');
+        if (!matchJson) {
+          throw new Error('A planilha parece estar restrita. Abra a planilha "Biblioteca CDU" → Compartilhar → Qualquer pessoa com o link (Leitor).');
+        }
 
         const dados = JSON.parse(matchJson[1]);
+        if (dados.status === 'error') {
+          throw new Error((dados.errors && dados.errors[0] && dados.errors[0].detailed_message) || 'Erro retornado pelo Google Sheets.');
+        }
+
         const rows = (dados.table && dados.table.rows) ? dados.table.rows : [];
 
+        // Colunas da planilha "Biblioteca CDU" (gid=0):
+        // [0] Código / Notação | [1] Exemplar | [2] Volume | [3] Título da Obra | [4] Autor / Organizador | [5] Assunto (Acervo) | [6] Capa | [7] Data de Registro | [8] Tombo
         const lista = [];
         rows.forEach((row, index) => {
           const notacao = extrairCelula(row, 0);
@@ -558,25 +572,23 @@
           const titulo = extrairCelula(row, 3);
           const autor = extrairCelula(row, 4);
           const assunto = extrairCelula(row, 5);
+          const capa = normalizarUrlCapa(extrairCelula(row, 6));
+          const dataRegistro = extrairCelula(row, 7);
+          const tombo = extrairCelula(row, 8);
 
-          // Suporta planilha com 8 colunas (col 6 = capa, col 7 = data) ou 9 colunas (col 6 = classe, col 7 = capa, col 8 = data)
-          const col6 = extrairCelula(row, 6);
-          const col7 = extrairCelula(row, 7);
-          const col8 = extrairCelula(row, 8);
-
-          const col6PareceUrl = /^https?:\/\//i.test(col6) || /(?:\/d\/|id=)[a-zA-Z0-9_-]{20,}/.test(col6);
-          const usarLayout9Colunas = !col6PareceUrl && (Boolean(col8) || /^https?:\/\//i.test(col7));
-
-          const classeExplicita = usarLayout9Colunas ? col6 : '';
-          const capa = normalizarUrlCapa(usarLayout9Colunas ? col7 : col6);
-          const dataRegistro = usarLayout9Colunas ? col8 : col7;
-
-          if (index === 0 && (titulo.toLowerCase() === 'título' || titulo.toLowerCase() === 'titulo' || notacao.toLowerCase().includes('notação') || notacao.toLowerCase().includes('notacao'))) {
+          if (
+            index === 0 &&
+            (titulo.toLowerCase().includes('título') ||
+              titulo.toLowerCase().includes('titulo') ||
+              notacao.toLowerCase().includes('código') ||
+              notacao.toLowerCase().includes('notação') ||
+              notacao.toLowerCase().includes('notacao'))
+          ) {
             return;
           }
           if (!titulo && !notacao) return;
 
-          const classeCdu = extrairClassePrincipalCdu(notacao, classeExplicita);
+          const classeCdu = extrairClassePrincipalCdu(notacao);
           const infoClasse = obterInfoClasse(classeCdu);
 
           lista.push({
@@ -590,7 +602,8 @@
             classeCdu,
             capa,
             dataRegistro,
-            indiceBusca: normalizarBusca(`${notacao} ${titulo} ${autor} ${assunto} classe ${classeCdu} ${infoClasse.label}`)
+            tombo,
+            indiceBusca: normalizarBusca(`${notacao} ${titulo} ${autor} ${assunto} ${tombo ? 'tombo ' + tombo : ''} classe ${classeCdu} ${infoClasse.label}`)
           });
         });
 
@@ -598,17 +611,20 @@
         construirIndiceVocabulario(lista);
         renderizarFiltrosClasse();
         aplicarFiltros();
+        statusEl.classList.add('hidden');
       } catch (err) {
-        console.error('Erro ao carregar planilha:', err);
+        clearTimeout(timeoutId);
+        console.error('Erro ao carregar planilha CDU:', err);
+        const msg = err.name === 'AbortError'
+          ? 'Tempo limite excedido (12s). Verifique sua conexão ou se a planilha está pública.'
+          : err.message;
         statusEl.innerHTML = `
-          <p class="text-xs font-bold text-rose-700">Não foi possível carregar os dados da planilha.</p>
-          <p class="text-[11px] text-slate-500">${escaparHtml(err.message)}</p>
-          <button onclick="carregarAcervo()" class="mt-2 px-4 py-1.5 rounded-lg bg-purple-800 text-white text-xs font-bold">Tentar Novamente</button>
+          <p class="text-xs font-bold text-rose-700">Não foi possível carregar os dados da planilha CDU.</p>
+          <p class="text-[11px] text-slate-600 max-w-md mx-auto">${escaparHtml(msg)}</p>
+          <button type="button" onclick="carregarAcervo()" class="mt-2 px-4 py-1.5 rounded-lg bg-purple-800 hover:bg-purple-900 text-white text-xs font-bold">Tentar Novamente</button>
         `;
-        return;
       } finally {
         iconSync.classList.remove('animate-spin');
-        statusEl.classList.add('hidden');
       }
     }
 
@@ -631,7 +647,6 @@
 
       Object.keys(CDU_CLASSE_MAP).forEach(classeKey => {
         const qtd = contagemPorClasse[classeKey] || 0;
-        // A Classe 4 é vaga na CDU; exibe apenas se houver obras catalogadas nela
         if (classeKey === '4' && qtd === 0) return;
 
         const info = CDU_CLASSE_MAP[classeKey];
@@ -730,7 +745,6 @@
         return;
       }
 
-      // Caso A: O termo exato existe, mas em outra classe CDU
       const qtdEmTodasClasses = classeFiltroAtiva !== 'TODAS' ? contarMatchesGlobais(termoNorm) : 0;
       if (qtdEmTodasClasses > 0) {
         const infoClasseAtiva = obterInfoClasse(classeFiltroAtiva);
@@ -746,7 +760,6 @@
         return;
       }
 
-      // Caso B: Possível erro de digitação -> "Você quis dizer..."
       const correcao = sugerirCorrecaoBusca(rawBusca);
       if (correcao) {
         const safeTexto = escaparHtml(correcao.sugestao);
@@ -869,12 +882,20 @@
       document.getElementById('detalheAutor').innerText = obra.autor;
       document.getElementById('detalheData').innerText = obra.dataRegistro || 'Não registrada';
 
+      const wrapTombo = document.getElementById('wrapDetalheTombo');
+      const elTombo = document.getElementById('detalheTombo');
+      if (obra.tombo) {
+        elTombo.innerText = obra.tombo;
+        wrapTombo.classList.remove('hidden');
+      } else {
+        wrapTombo.classList.add('hidden');
+      }
+
       const classeBadge = document.getElementById('detalheClasseBadge');
       classeBadge.innerText = `${classeInfo.titulo} — ${classeInfo.label}`;
       classeBadge.style.backgroundColor = classeInfo.badgeBg;
       classeBadge.style.color = classeInfo.badgeText;
 
-      // Renderiza cada assunto como tag clicável
       const containerTags = document.getElementById('detalheAssuntoTags');
       const tags = String(obra.assunto || '')
         .split(/[,;]+/)
